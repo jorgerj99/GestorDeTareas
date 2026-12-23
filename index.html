@@ -204,6 +204,7 @@ button.sec-title{cursor:pointer}
     <div class="auth-chip">
       <span class="sync-dot" id="syncDot" title="Estado de sincronización"></span>
       <span id="authEmail">Sin sesión (local)</span>
+      <button id="gmailBtn" style="display:none">Conectar Gmail</button>
       <button id="authBtn">Entrar</button>
     </div>
   </div>
@@ -461,6 +462,7 @@ async function startSession(user){
     alert('No se ha podido sincronizar. Tus datos siguen en este navegador.');
   }
   setDot();render();
+  gmailEmail=null;paintGmail();initGmail();
 }
 async function endSession(){
   await queue;
@@ -470,6 +472,7 @@ async function endSession(){
   currentUser=null;
   if(lsGet(OWNER))clearLocal();
   updateAuthUI();render();
+  gmailEmail=null;paintGmail();
 }
 function updateAuthUI(){
   const dot=$('syncDot'), email=$('authEmail'), btn=$('authBtn');
@@ -482,6 +485,38 @@ function updateAuthUI(){
     email.textContent = 'Sin sesión (local)';
     btn.textContent = 'Entrar';
   }
+}
+
+/* ============ Envío desde el Gmail del usuario ============ */
+const oauth=new URLSearchParams(location.search);
+let gmailEmail=null;
+async function gmailCall(body){
+  const {data,error}=await sb.functions.invoke('gmail',{body});
+  if(error){
+    let msg='El envío por Gmail no está disponible';
+    try{msg=(await error.context.json()).error||msg;}catch(e){}
+    throw new Error(msg);
+  }
+  return data;
+}
+function paintGmail(){
+  const b=$('gmailBtn');
+  b.style.display=currentUser?'':'none';
+  b.textContent=gmailEmail?'Gmail ✓':'Conectar Gmail';
+  b.title=gmailEmail?'Los avisos salen desde '+gmailEmail+'. Pulsa para desconectar.':'Necesario para enviar avisos';
+}
+async function initGmail(){
+  if(!currentUser||!sb.functions)return;
+  const code=oauth.get('code'),state=oauth.get('state');
+  if(code&&state){
+    history.replaceState(null,'',location.pathname);
+    oauth.delete('code');
+    try{gmailEmail=(await gmailCall({action:'finish',code,state})).email;alert('Gmail conectado: '+gmailEmail);}
+    catch(e){alert(e.message);}
+  }else{
+    try{gmailEmail=(await gmailCall({action:'status'})).email;}catch(e){console.warn(e.message);}
+  }
+  paintGmail();
 }
 
 /* ============ Estado de la interfaz ============ */
@@ -955,6 +990,13 @@ $('authBtn').addEventListener('click',async()=>{
     $('authMsg').textContent='';
     $('authModal').classList.add('open');
   }
+});
+$('gmailBtn').addEventListener('click',async()=>{
+  try{
+    if(!gmailEmail){location.href=(await gmailCall({action:'connect'})).url;return;}
+    if(!confirm('¿Desconectar '+gmailEmail+'? Dejarán de enviarse tus avisos.'))return;
+    await gmailCall({action:'disconnect'});gmailEmail=null;paintGmail();
+  }catch(e){alert(e.message);}
 });
 $('btnCloseModal').addEventListener('click',()=>$('authModal').classList.remove('open'));
 $('btnLogin').addEventListener('click',async()=>{
