@@ -4,6 +4,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const APP_URL = 'https://jorgerj99.github.io/GestorDeTareas/';
 const SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+const CAL = 'https://www.googleapis.com/auth/calendar.events';
 const env = (k) => Deno.env.get(k);
 const db = createClient(env('SUPABASE_URL'), JSON.parse(env('SUPABASE_SECRET_KEYS')).default);
 const CORS = {
@@ -43,6 +44,32 @@ async function sendMail(token, to, subject, text) {
   });
   if (!r.ok) console.error('Gmail', r.status, await r.text());
   return r.ok;
+}
+
+const nextDay = (d) => new Date(Date.parse(d + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10);
+
+// El id del evento sale del usuario y del elemento, así no hace falta guardarlo
+async function eventId(userId, key) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(userId + '|' + key));
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+}
+
+async function calendar(token, userId, item) {
+  const base = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+  const id = await eventId(userId, item.key);
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  if (item.remove) {
+    const r = await fetch(base + '/' + id, { method: 'DELETE', headers });
+    return r.ok || r.status === 404 || r.status === 410 ? 200 : r.status;
+  }
+  const event = {
+    id, status: 'confirmed', summary: String(item.title).slice(0, 200), description: String(item.detail || '').slice(0, 2000),
+    start: { date: item.from }, end: { date: nextDay(item.to) },
+  };
+  let r = await fetch(base + '/' + id, { method: 'PUT', headers, body: JSON.stringify(event) });
+  if (r.status === 404) r = await fetch(base, { method: 'POST', headers, body: JSON.stringify(event) });
+  if (!r.ok) console.error('Calendar', r.status, await r.text());
+  return r.ok ? 200 : r.status;
 }
 
 async function sendPending() {
@@ -110,7 +137,7 @@ export async function handler(req) {
       return json({
         url: 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
           client_id: env('GOOGLE_CLIENT_ID'), redirect_uri: APP_URL, response_type: 'code',
-          scope: 'openid email ' + SCOPE, access_type: 'offline', prompt: 'consent', state: data.estado,
+          scope: 'openid email ' + SCOPE + ' ' + CAL, access_type: 'offline', prompt: 'consent', state: data.estado,
         }),
       });
     }
@@ -125,6 +152,19 @@ export async function handler(req) {
       const { error } = await db.from('gmail_tokens').upsert({ user_id: user.id, email: claims.email, refresh_token: t.refresh_token });
       if (error) throw error;
       return json({ email: claims.email });
+    }
+    if (body.action === 'calendar') {
+      const { data: acc } = await db.from('gmail_tokens').select('refresh_token').eq('user_id', user.id).maybeSingle();
+      if (!acc) return json({ error: 'Conecta tu cuenta de Google' }, 400);
+      const t = await google({ grant_type: 'refresh_token', refresh_token: acc.refresh_token });
+      if (!t.access_token) return json({ error: 'Vuelve a conectar tu cuenta de Google' }, 400);
+      const done = [];
+      for (const item of (body.items || []).slice(0, 50)) {
+        const status = await calendar(t.access_token, user.id, item);
+        if (status === 403) return json({ error: 'Falta el permiso de Calendar: desconecta y vuelve a conectar Google' }, 400);
+        if (status === 200) done.push(item.key);
+      }
+      return json({ done });
     }
     return json({ error: 'Acción desconocida' }, 400);
   } catch (e) {
