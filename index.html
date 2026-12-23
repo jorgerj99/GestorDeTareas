@@ -261,6 +261,10 @@ button.sec-title{cursor:pointer}
     <div class="modal-actions">
       <button class="btn-sec" id="btnCloseModal">Seguir sin cuenta</button>
     </div>
+    <div class="modal-actions">
+      <button class="btn-sec" id="btnForgot">He olvidado la contraseña</button>
+      <button class="btn-pri" id="btnNewPass" style="display:none">Guardar nueva contraseña</button>
+    </div>
     <div class="auth-msg" id="authMsg"></div>
   </div>
 </div>
@@ -332,7 +336,7 @@ function saveVac(v){try{localStorage.setItem(VAC,JSON.stringify(v));}catch(e){}}
 /* ============ Sincronización con Supabase ============ */
 const OWNER='tt6_owner';   // usuario al que pertenecen los datos guardados en este navegador
 const DIRTY='tt6_dirty';   // hay cambios sin confirmar en la nube
-let queue=Promise.resolve(), pending=0, failed=false;
+let queue=Promise.resolve(), pending=0, failed=false, writes=0;
 
 function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
 function lsSet(k,v){try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);}catch(e){}}
@@ -341,7 +345,7 @@ function setDot(){$('syncDot').classList.toggle('ok',!!currentUser&&!failed);}
 /* Las escrituras van en cola para que lleguen en orden */
 function enqueue(op){
   if(!sb || !currentUser) return queue;
-  pending++;lsSet(DIRTY,'1');
+  pending++;writes++;lsSet(DIRTY,'1');
   queue=queue.then(async()=>{
     try{const {error}=await op();if(error)throw error;}
     catch(e){failed=true;console.error('Sincronización:',e);}
@@ -405,10 +409,10 @@ async function fetchAll(table){
     rows.push(...data);
   }
 }
-function clearLocal(){
+function clearLocal(keep){
   dayKeys().forEach(k=>lsSet(PFX+k,null));
-  [TRIPS,VAC,META,OWNER,DIRTY,GSENT].forEach(k=>lsSet(k,null));
-  openObs.clear();editingId=null;
+  [TRIPS,VAC,META,OWNER,DIRTY].forEach(k=>lsSet(k,null));
+  if(!keep){lsSet(GSENT,null);openObs.clear();editingId=null;}
 }
 async function pushLocalToCloud(){
   failed=false;
@@ -423,8 +427,11 @@ async function pushLocalToCloud(){
   return !failed;
 }
 async function pullFromCloud(){
+  const before=writes;
   const [tasks, trips] = await Promise.all([fetchAll('tasks'), fetchAll('trips')]);
-  clearLocal();
+  // Si se ha editado algo mientras llegaban los datos, no se pisa
+  if(writes!==before) return false;
+  clearLocal(true);
   const byDay = {};
   tasks.forEach(r=>{
     (byDay[r.day_key]=byDay[r.day_key]||[]).push({
@@ -446,6 +453,32 @@ async function pullFromCloud(){
   const last=(currentUser.user_metadata||{}).last_roll;
   saveMeta(last?{v:2,lastRoll:last}:{v:2});
   rollover();
+  return true;
+}
+
+/* Trae los cambios hechos en otros dispositivos */
+let refreshTimer=null, refreshing=false, channel=null;
+function refreshSoon(){clearTimeout(refreshTimer);refreshTimer=setTimeout(refresh,1500);}
+async function refresh(){
+  if(!currentUser||lsGet(OWNER)!==currentUser.id||document.hidden)return;
+  const a=document.activeElement;
+  const typing=a&&(a.tagName==='TEXTAREA'||(a.tagName==='INPUT'&&!['checkbox','range','button'].includes(a.type))&&a.value&&a.id!=='searchInput');
+  if(refreshing||pending||typing){refreshSoon();return;}
+  if(lsGet(DIRTY))return;
+  refreshing=true;
+  try{
+    const {data}=await sb.auth.getUser();
+    if(data&&data.user)currentUser=data.user;
+    if(await pullFromCloud()){render();calSoon();}else refreshSoon();
+  }catch(e){console.warn(e);}
+  refreshing=false;
+}
+function listen(){
+  if(!sb.channel||channel)return;
+  channel=sb.channel('cambios')
+    .on('postgres_changes',{event:'*',schema:'public',table:'tasks'},refreshSoon)
+    .on('postgres_changes',{event:'*',schema:'public',table:'trips'},refreshSoon)
+    .subscribe();
 }
 async function startSession(user){
   currentUser=user;failed=false;updateAuthUI();
@@ -462,12 +495,13 @@ async function startSession(user){
     alert('No se ha podido sincronizar. Tus datos siguen en este navegador.');
   }
   setDot();render();
-  gmailEmail=null;paintGmail();initGmail();
+  gmailEmail=null;paintGmail();initGmail();listen();
 }
 async function endSession(){
   await queue;
   if(lsGet(DIRTY) && !(await pushLocalToCloud()) &&
      !confirm('Hay cambios sin subir y se perderán si sales. ¿Salir igualmente?')) return;
+  if(channel){sb.removeChannel(channel);channel=null;}
   await sb.auth.signOut();
   currentUser=null;
   if(lsGet(OWNER))clearLocal();
@@ -1076,6 +1110,26 @@ $('btnSignup').addEventListener('click',async()=>{
   $('authMsg').textContent='Revisa tu correo para confirmar la cuenta y después pulsa Entrar.';
 });
 
+/* Recuperar contraseña */
+$('btnForgot').addEventListener('click',async()=>{
+  const email=$('loginEmail').value.trim();
+  if(!sb||!email){$('authMsg').textContent='Escribe tu correo arriba y vuelve a pulsar.';return;}
+  const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+  $('authMsg').textContent=error?error.message:'Si la cuenta existe, te llegará un correo para cambiar la contraseña.';
+});
+$('btnNewPass').addEventListener('click',async()=>{
+  const {error}=await sb.auth.updateUser({password:$('loginPass').value});
+  if(error){$('authMsg').textContent=error.message;return;}
+  recoveryMode(false);$('authModal').classList.remove('open');alert('Contraseña cambiada.');
+});
+function recoveryMode(on){
+  ['btnLogin','btnSignup','btnForgot'].forEach(id=>$(id).style.display=on?'none':'');
+  $('btnNewPass').style.display=on?'':'none';
+  $('loginEmail').parentElement.style.display=on?'none':'';
+  if(on){$('loginPass').value='';$('authMsg').textContent='Escribe tu nueva contraseña.';$('authModal').classList.add('open');}
+}
+if(sb&&sb.auth.onAuthStateChange)sb.auth.onAuthStateChange(event=>{if(event==='PASSWORD_RECOVERY')recoveryMode(true);});
+
 /* ============ Cambio de día e inicio ============ */
 function checkDay(){
   const t=todayKey();if(t===lastToday)return;
@@ -1085,6 +1139,8 @@ function checkDay(){
 setInterval(checkDay,30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkDay();});
 window.addEventListener('focus',checkDay);
+window.addEventListener('focus',refreshSoon);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshSoon();});
 
 migrate();rollover();render();
 if(sb){
