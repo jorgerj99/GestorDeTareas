@@ -602,12 +602,17 @@ async function calSync(){
   if(!items.length)return;
   calBusy=true;
   try{
-    const {done}=await gmailCall({action:'calendar',items:items.slice(0,50)});
+    const {done,error}=await gmailCall({action:'calendar',items:items.slice(0,20)});
     done.forEach(key=>{if(want[key])sent[key]=JSON.stringify(want[key]);else delete sent[key];});
     lsSet(GSENT,JSON.stringify(sent));
     const gone=done.filter(key=>!want[key]&&calLinked(key));
     if(gone.length)setMeta({gcal:meta_().gcal.filter(k=>!gone.includes(k))});
-    if(items.length>50&&done.length)calSoon();
+    // Si Google pide ir más despacio se reintenta más tarde; si quedan eventos, se sigue
+    if(error==='limit'){clearTimeout(calTimer);calTimer=setTimeout(calSync,30000);}
+    else if(error==='scope')throw new Error('Falta el permiso de Calendar: desconecta y vuelve a conectar Google marcando todas las casillas');
+    else if(error==='disabled')throw new Error('Google Calendar API no está activada en Google Cloud');
+    else if(done.length&&items.length>done.length)calSoon();
+    else if(error)throw new Error('Google Calendar ha rechazado algún evento ('+error+')');
   }catch(e){if(!calWarned){calWarned=true;alert(e.message);}}
   calBusy=false;
 }

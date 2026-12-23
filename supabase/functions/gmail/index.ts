@@ -54,13 +54,23 @@ async function eventId(userId, key) {
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
 }
 
+// Google responde 403 por varios motivos: hay que mirar cuál es
+async function reason(r) {
+  const text = await r.text();
+  console.error('Calendar', r.status, text);
+  if (r.status === 429 || /rateLimitExceeded|userRateLimitExceeded|RATE_LIMIT/i.test(text)) return 'limit';
+  if (/accessNotConfigured|SERVICE_DISABLED|has not been used/i.test(text)) return 'disabled';
+  if (/insufficientPermissions|insufficient authentication scopes|SCOPE_INSUFFICIENT/i.test(text)) return 'scope';
+  return 'error ' + r.status;
+}
+
 async function calendar(token, userId, item) {
   const base = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
   const id = await eventId(userId, item.key);
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
   if (item.remove) {
     const r = await fetch(base + '/' + id, { method: 'DELETE', headers });
-    return r.ok || r.status === 404 || r.status === 410 ? 200 : r.status;
+    return r.ok || r.status === 404 || r.status === 410 ? 'ok' : await reason(r);
   }
   const event = {
     id, status: 'confirmed', summary: String(item.title).slice(0, 200), description: String(item.detail || '').slice(0, 2000),
@@ -68,8 +78,7 @@ async function calendar(token, userId, item) {
   };
   let r = await fetch(base + '/' + id, { method: 'PUT', headers, body: JSON.stringify(event) });
   if (r.status === 404) r = await fetch(base, { method: 'POST', headers, body: JSON.stringify(event) });
-  if (!r.ok) console.error('Calendar', r.status, await r.text());
-  return r.ok ? 200 : r.status;
+  return r.ok ? 'ok' : await reason(r);
 }
 
 async function sendPending() {
@@ -159,12 +168,19 @@ export async function handler(req) {
       const t = await google({ grant_type: 'refresh_token', refresh_token: acc.refresh_token });
       if (!t.access_token) return json({ error: 'Vuelve a conectar tu cuenta de Google' }, 400);
       const done = [];
-      for (const item of (body.items || []).slice(0, 50)) {
-        const status = await calendar(t.access_token, user.id, item);
-        if (status === 403) return json({ error: 'Falta el permiso de Calendar: desconecta y vuelve a conectar Google' }, 400);
-        if (status === 200) done.push(item.key);
+      let error = null;
+      for (const item of (body.items || []).slice(0, 20)) {
+        let status = await calendar(t.access_token, user.id, item);
+        for (let i = 1; status === 'limit' && i <= 3; i++) {
+          await new Promise((ok) => setTimeout(ok, i * 1000));
+          status = await calendar(t.access_token, user.id, item);
+        }
+        if (status === 'ok') { done.push(item.key); continue; }
+        error = status;
+        if (['limit', 'scope', 'disabled'].includes(status)) break;
       }
-      return json({ done });
+      // Se devuelve lo conseguido aunque haya fallado algo
+      return json({ done, error });
     }
     return json({ error: 'Acción desconocida' }, 400);
   } catch (e) {
