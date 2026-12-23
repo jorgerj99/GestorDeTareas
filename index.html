@@ -77,7 +77,7 @@ input[type=date],input[type=datetime-local]{color-scheme:dark}
 .vac-key{width:9px;height:9px;border-radius:3px;background:#b91c1c}
 .today-chip.vac-on{background:#b91c1c;border-color:#f87171;color:#fff}
 .cal-day.sel .dot{background:#fff}
-.plane{position:absolute;top:1px;right:3px;font-size:9px;line-height:1}
+.plane{position:absolute;top:-4px;right:-4px;width:18px;height:18px;border-radius:50%;background:#fff;color:#1d4ed8;border:1px solid #1d4ed8;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;z-index:1}
 .cal-legend{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:10px;font-size:11px;color:var(--text3)}
 .cal-legend span{display:flex;align-items:center;gap:4px}
 
@@ -734,7 +734,8 @@ function renderCal(){
     if(k===today)cls+=' today';
     if(vac.includes(k))cls+=' vac';
     if(k===sel&&!searchQ)cls+=' sel';
-    const plane=tr.some(t=>t.from===k)?'<span class="plane">✈</span>':'';
+    // En vacaciones el avión sale todos los días del viaje; si no, solo el de ida
+    const plane=tr.some(t=>t.from===k||vac.includes(k))?'<span class="plane">✈\uFE0E</span>':'';
     h+=`<button class="${cls}" data-day="${k}"><span>${d.getDate()}</span>
       <span class="dots">${pend?'<i class="dot p"></i>':''}${done?'<i class="dot d"></i>':''}</span>${plane}</button>`;
   }
