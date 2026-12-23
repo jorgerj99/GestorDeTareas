@@ -67,17 +67,22 @@ input[type=date],input[type=datetime-local]{color-scheme:dark}
 .cal-day.other{opacity:.35}
 .cal-day.intrip{background:rgba(99,102,241,.2);border-color:rgba(99,102,241,.5)}
 .cal-day.today{border-color:#10b981;color:#4ade80;font-weight:700}
+.cal-day.vac{background:#b91c1c;border-color:#f87171;color:#fff;font-weight:700}
 .cal-day.sel{background:linear-gradient(135deg,#f97316,#ec4899);color:#fff;border-color:transparent;font-weight:700}
 .dots{display:flex;gap:3px;height:5px;align-items:center}
 .dot{display:inline-block;width:5px;height:5px;border-radius:50%}
 .dot.p{background:#fb923c}.dot.d{background:#4ade80}
+.cal-day.vac.sel{background:#dc2626;border:2px solid #fff}
+.cal-day.vac.other{opacity:.45}
+.vac-key{width:9px;height:9px;border-radius:3px;background:#b91c1c}
+.today-chip.vac-on{background:#b91c1c;border-color:#f87171;color:#fff}
 .cal-day.sel .dot{background:#fff}
 .plane{position:absolute;top:1px;right:3px;font-size:9px;line-height:1}
 .cal-legend{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:10px;font-size:11px;color:var(--text3)}
 .cal-legend span{display:flex;align-items:center;gap:4px}
 
 /* Navegación día */
-.nav{display:flex;align-items:center;gap:6px;margin-bottom:1rem;background:var(--bg2);border-radius:14px;padding:10px 12px;border:1px solid var(--border)}
+.nav{flex-wrap:wrap;display:flex;align-items:center;gap:6px;margin-bottom:1rem;background:var(--bg2);border-radius:14px;padding:10px 12px;border:1px solid var(--border)}
 .nav-btn{background:rgba(255,255,255,.03);border:1px solid var(--border2);cursor:pointer;color:var(--text2);padding:6px 12px;border-radius:8px;font-size:13px;display:flex;align-items:center;gap:3px;transition:all .2s}
 .nav-btn:hover{background:var(--bg3);color:#fff;border-color:#6366f1}
 .date-center{flex:1;text-align:center}
@@ -213,6 +218,7 @@ button.sec-title{cursor:pointer}
             <div class="date-main" id="dateMain"></div>
             <div class="date-sub" id="dateSub"></div>
           </div>
+          <button class="today-chip" id="vacChip">🏖️ Vacaciones</button>
           <button class="today-chip" id="todayChip">Hoy</button>
           <button class="nav-btn" id="btnNext">Sig. »</button>
         </div>
@@ -272,6 +278,7 @@ let currentUser = null;
 const PFX='ttrk6_';
 const META='tt6_meta';
 const TRIPS='tt6_salidas';
+const VAC='tt6_vacaciones';
 const KEYRE=/^\d{4}-\d{2}-\d{2}$/;
 const PRIS=[
   {v:1,label:'Urgente',color:'#f87171'},
@@ -317,6 +324,9 @@ function loadMeta(){try{return JSON.parse(localStorage.getItem(META))||{};}catch
 function saveMeta(m){try{localStorage.setItem(META,JSON.stringify(m));}catch(e){}}
 function loadTrips(){try{const r=localStorage.getItem(TRIPS);const v=r?JSON.parse(r):[];return Array.isArray(v)?v:[];}catch(e){return[];}}
 function saveTrips(t){try{localStorage.setItem(TRIPS,JSON.stringify(t));}catch(e){}}
+
+function loadVac(){try{const v=JSON.parse(localStorage.getItem(VAC));return Array.isArray(v)?v:[];}catch(e){return[];}}
+function saveVac(v){try{localStorage.setItem(VAC,JSON.stringify(v));}catch(e){}}
 
 /* ============ Sincronización con Supabase ============ */
 const OWNER='tt6_owner';   // usuario al que pertenecen los datos guardados en este navegador
@@ -373,6 +383,17 @@ function syncDelTrip(id){
   const uid=currentUser.id;
   return enqueue(()=>sb.from('trips').delete().eq('user_id', uid).eq('id', String(id)));
 }
+/* Los días de vacaciones se guardan en el perfil del usuario */
+function syncVac(list){
+  if(!currentUser) return queue;
+  currentUser.user_metadata={...currentUser.user_metadata,vac:list};
+  return enqueue(()=>sb.auth.updateUser({data:{vac:list}}));
+}
+function toggleVac(k){
+  const v=loadVac();
+  const next=v.includes(k)?v.filter(x=>x!==k):v.concat(k).sort();
+  saveVac(next);syncVac(next);renderTasks();renderCal();
+}
 /* Supabase devuelve las filas por páginas */
 async function fetchAll(table){
   const rows=[];
@@ -385,7 +406,7 @@ async function fetchAll(table){
 }
 function clearLocal(){
   dayKeys().forEach(k=>lsSet(PFX+k,null));
-  [TRIPS,META,OWNER,DIRTY].forEach(k=>lsSet(k,null));
+  [TRIPS,VAC,META,OWNER,DIRTY].forEach(k=>lsSet(k,null));
   openObs.clear();editingId=null;
 }
 async function pushLocalToCloud(){
@@ -394,6 +415,9 @@ async function pushLocalToCloud(){
     for(const t of loadDay(k)) syncUpTask(k, t);
   }
   for(const tr of loadTrips()) syncUpTrip(tr);
+  // Sin dueño (datos creados sin cuenta) se suman a los de la cuenta
+  const cloud=lsGet(OWNER)===null?((currentUser.user_metadata||{}).vac||[]):[];
+  syncVac([...new Set(cloud.concat(loadVac()))].sort());
   await queue;
   return !failed;
 }
@@ -416,6 +440,7 @@ async function pullFromCloud(){
     remindEnabled:r.remind_enabled, remindAt:r.remind_at,
     remindEmail:r.remind_email, remindSent:r.remind_sent
   })));
+  saveVac((currentUser.user_metadata||{}).vac||[]);
   lsSet(OWNER,currentUser.id);
   const last=(currentUser.user_metadata||{}).last_roll;
   saveMeta(last?{v:2,lastRoll:last}:{v:2});
@@ -677,6 +702,9 @@ function renderTasks(){
   $('dateMain').textContent=diff===0?'Hoy — '+wd:diff===-1?'Ayer':diff===1?'Mañana':wd;
   $('dateSub').textContent=parseKey(sel).toLocaleDateString('es-ES',{day:'numeric',month:'long',year:'numeric'});
   $('todayChip').classList.toggle('on',diff===0);
+  const isVac=loadVac().includes(sel);
+  $('vacChip').classList.toggle('vac-on',isVac);
+  $('vacChip').textContent=isVac?'🏖️ Quitar vacaciones':'🏖️ Vacaciones';
   $('tripChips').innerHTML=loadTrips().filter(t=>t.from<=sel&&sel<=t.to).map(t=>
     `<button class="trip-chip" data-go="salidas">✈️ ${esc(t.dest||'Salida')}${t.motivo?' · '+esc(t.motivo):''}<span>${fmtDM(t.from)} → ${fmtDM(t.to)}</span></button>`).join('');
   const tasks=getCur().sort((a,b)=>(a.pri-b.pri)||String(a.since||'').localeCompare(String(b.since||'')));
@@ -688,7 +716,7 @@ function renderTasks(){
 function renderCal(){
   const p=calMonth.split('-').map(Number),y=p[0],m=p[1];
   const startOff=(new Date(y,m-1,1).getDay()+6)%7;
-  const trips=loadTrips(),today=todayKey();
+  const trips=loadTrips(),today=todayKey(),vac=loadVac();
   const title=cap(new Date(y,m-1,1).toLocaleDateString('es-ES',{month:'long',year:'numeric'}));
   let h=`<div class="cal-head">
     <button class="nav-btn" data-cal="prev">‹</button>
@@ -704,12 +732,13 @@ function renderCal(){
     if(d.getMonth()!==m-1)cls+=' other';
     if(tr.length)cls+=' intrip';
     if(k===today)cls+=' today';
+    if(vac.includes(k))cls+=' vac';
     if(k===sel&&!searchQ)cls+=' sel';
     const plane=tr.some(t=>t.from===k)?'<span class="plane">✈</span>':'';
     h+=`<button class="${cls}" data-day="${k}"><span>${d.getDate()}</span>
       <span class="dots">${pend?'<i class="dot p"></i>':''}${done?'<i class="dot d"></i>':''}</span>${plane}</button>`;
   }
-  h+=`</div><div class="cal-legend"><span><i class="dot p"></i>Pendientes</span><span><i class="dot d"></i>Completadas</span><span>✈ Salida</span></div>`;
+  h+=`</div><div class="cal-legend"><span><i class="dot p"></i>Pendientes</span><span><i class="dot d"></i>Completadas</span><span>✈ Salida</span><span><i class="vac-key"></i>Vacaciones</span></div>`;
   $('cal').innerHTML=h;
 }
 
@@ -800,6 +829,7 @@ function goDay(k){sel=k;calMonth=k.slice(0,7);editingId=null;searchQ='';$('searc
 document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));
 $('btnPrev').addEventListener('click',()=>goDay(addDays(sel,-1)));
 $('btnNext').addEventListener('click',()=>goDay(addDays(sel,1)));
+$('vacChip').addEventListener('click',()=>toggleVac(sel));
 $('todayChip').addEventListener('click',()=>goDay(todayKey()));
 $('btnAdd').addEventListener('click',addTask);
 $('inp').addEventListener('keydown',e=>{if(e.key==='Enter')addTask();});
