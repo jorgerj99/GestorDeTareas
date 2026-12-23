@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Gestor de Tareas Diario</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Tareas">
+<meta name="theme-color" content="#0b0914">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -189,6 +193,7 @@ button.sec-title{cursor:pointer}
 .check-item input[type=checkbox]{width:16px;height:16px;accent-color:#6366f1;cursor:pointer;flex-shrink:0}
 .check-item.done span{text-decoration:line-through;opacity:.5}
 .check-add{margin-top:6px}
+@media(max-width:600px){input,textarea,select{font-size:16px !important}#app{padding:.75rem}.task-list,.trips-grid{grid-template-columns:1fr}.trip-grid{grid-template-columns:1fr}.auth-chip{flex-wrap:wrap}}
 </style>
 </head>
 <body>
